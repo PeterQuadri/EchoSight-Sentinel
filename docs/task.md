@@ -1,0 +1,58 @@
+# Task Checklist
+
+- [x] Research existing implementation
+- [x] Implement WebSocket support
+    - [x] Modify `realtime_detection_system.py` for headless mode
+    - [x] Create `websocket_server.py`
+    - [x] Create `test_websocket_client.py`
+- [x] Verify local simulation (fixed bugs with missing imports and manual triggers)
+- [x] Create Deployment Guide
+- [x] Troubleshoot Network Deployment
+    - [x] Identify correct IP address (Python is picking virtual adapter)
+    - [x] Solve "Connection Timeout" (likely Windows Firewall) -> Solved with Ngrok
+    - [x] Verify connection from remote client
+- [x] Implement Web Dashboard
+    - [x] Create frontend (HTML/CSS/JS) for real-time monitoring
+    - [x] Update `websocket_server.py` to broadcast feeds/alerts to dashboard
+    - [x] serve dashboard static files from Flask
+    - [x] **NEW**: Implement Browser-Side Capture (Device accessing dashboard acts as Camera)
+        - [x] Add `getUserMedia` logic to `index.html`
+        - [x] Stream audio/video directly from JS to Server
+- [x] Prepare for Render Deployment
+    - [x] Create `Procfile` and `runtime.txt` (runtime.txt implied default)
+    - [x] Verify `requirements.txt` for production
+    - [x] Create `render.yaml` (optional but good)
+- [x] Troubleshooting
+    - [x] Fix Git push error
+    - [x] Resolve WebSocket "flapping" disconnects (Add eventlet monkey-patch)
+- [x] Implement Private Isolated Sessions
+    - [x] Create session mapper in `websocket_server.py`
+    - [x] Modify detector to emit only to owner `sid`
+    - [x] Update `index.html` to show local preview in main area
+    - [x] Add cleanup on disconnect
+- [x] Deployment Fixes & Optimization
+    - [x] Fix hardcoded Windows paths for Render (Linux)
+    - [x] Optimize memory by sharing model across sessions
+    - [x] Fix disconnect signature mismatch
+    - [x] Fix headless video release AttributeError
+- [x] UI/UX Realignment
+    - [x] Remove overlay screens
+    - [x] Implement single-page dashboard with local camera preview
+    - [x] Display all 4 audio class probabilities in real-time
+- [x] Stream Stability & Session Sync
+    - [x] Implement thread-safe session creation (locking)
+    - [x] Add server/client diagnostics for audio/video flow
+    - [x] Fix session duplicated logs
+- [x] Audio Prediction Fixes
+    - [x] Fix sliding window buffer bug (preventing continuous analysis)
+    - [x] Fix TypeError (float indices in slice)
+    - [x] Reduce latency (3s -> 1.5s) for more responsive feedback
+    - [x] Add RMS energy sensing to server logs
+    - [x] Investigate Mic Silence issue (Diagnostic added to frontend)
+- [x] Hardware & Input Selection
+    - [x] Implement Microphone & Camera selection dropdowns
+    - [x] Add `enumerateDevices` logic to frontend
+    - [x] Update `getUserMedia` to use selected IDs
+
+### ✅ PROJECT COMPLETE
+All optimizations and feature requests have been implemented and verified locally via ngrok. System is ready for stable cloud deployment on Render.
