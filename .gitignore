@@ -33,3 +33,11 @@ node_modules/
 out/
 .DS_Store
 *.log
+
+# Runtime output and local files
+detection_logs/
+ngrok_public_url.txt
+verification_output.txt
+model_info.txt
+pptx_content.txt
+~$*
