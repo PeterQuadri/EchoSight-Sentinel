@@ -1,86 +1,112 @@
+---
+title: EchoSight Sentinel
+emoji: 📚
+colorFrom: indigo
+colorTo: red
+sdk: docker
+pinned: false
+---
+
 # EchoSight Sentinel
 
 A home security system that listens for emergencies and then looks before it raises an alarm.
 
-A CNN listens to a live microphone feed and classifies short audio windows as **background**, **glass breaking**, **gunshots** or **screams**. Sound-only detection produces too many false alarms, so a detection is never sent straight to the user. It triggers a second stage instead: a vision language model looks at frames from the camera and decides whether there is a real emergency. A WhatsApp alert goes out only if the vision check confirms it.
+A CNN listens to the microphone and classifies the sound as **background**, **glass breaking**, **gunshots** or **screams**. Sound alone produces too many false alarms, so a detection never goes straight to the user. It triggers a second stage: a vision language model looks at the camera and decides whether it is a true emergency or a false positive. Only true emergencies send a WhatsApp alert.
 
 The cheap model runs on everything. The expensive model runs only on what the cheap one flags.
 
 ## How it works
 
 ```
-Microphone ──► Audio CNN (mel spectrogram, 4 classes)
-                    │
-                    ▼
-     Same non-background class in recent windows,
-     average confidence > 0.80, outside cooldown?
-                    │ yes
-                    ▼
-Camera frames ──► Vision LLM check (Llama 4 Scout via Groq)
-                    │
-         "True Emergency"?
-                    │ yes
-                    ▼
-            WhatsApp alert (Twilio)
-
-Everything streams live to a Next.js dashboard over a WebSocket.
+Browser (mic + camera)
+   │  Socket.IO: audio chunks and video frames
+   ▼
+Flask + Socket.IO server
+   │
+   ├─► Audio CNN on mel spectrograms (22,050 Hz)
+   │      same class above 80% confidence across 2 windows,
+   │      outside a 5-second cooldown?
+   │                 │ yes
+   │                 ▼
+   ├─► Vision check: Llama 4 Scout via Groq looks at recent frames
+   │      "True emergency" or "False positive", with reasoning
+   │                 │ true emergency
+   │                 ▼
+   ├─► WhatsApp alert through Twilio
+   └─► Every verdict saved to Supabase and shown in the event log
 ```
 
-1. **Audio stage.** Audio is turned into a 128-band mel spectrogram and passed to a CNN trained in PyTorch (`models/best_model.pth`). Very quiet input is treated as silence, so the model is not run on noise.
-2. **Smoothing.** A single loud window is not enough. An alert needs the same non-background class to repeat across recent predictions with an average confidence above 0.80, and there is a short cooldown between alerts.
-3. **Vision stage.** The backend captures camera frames and asks the vision model whether they show the specific emergency the audio model heard. The model returns a decision and its reasoning.
-4. **Alerting.** Confirmed emergencies are sent to WhatsApp with the class, confidence, reasoning and timestamp.
-5. **Remote check.** Texting the bot something like "status" or "what's happening" makes it take a fresh look through the camera and reply with a description of the room.
+1. **Capture.** The dashboard streams microphone audio and camera frames from the browser to the server over Socket.IO, so nothing has to be installed on the user's machine.
+2. **Listen.** Audio is converted to mel spectrograms and classified by a CNN trained in PyTorch. Very quiet input is skipped.
+3. **Smooth.** A single loud moment is not enough. The same class has to stay above 80% confidence across consecutive windows, with a cooldown between alerts.
+4. **Look.** The vision model checks the camera frames for the specific emergency the audio model heard, and returns a verdict and its reasoning.
+5. **Alert and log.** True emergencies go to WhatsApp. Every verdict is stored in Supabase and shown in the dashboard's event log.
+6. **Remote check.** Texting the WhatsApp bot something like "status" makes it look through the camera and reply with a description of the room. There is also a manual check button on the dashboard.
+
+## Model results
+
+Evaluated on 284 held-out clips:
+
+| Class | Precision | Recall | F1 |
+|---|---|---|---|
+| Background | 0.90 | 0.85 | 0.87 |
+| Glass breaking | 1.00 | 0.96 | 0.98 |
+| Gunshots | 0.91 | 1.00 | 0.95 |
+| Screams | 0.87 | 0.90 | 0.88 |
+| **Overall accuracy** | | | **0.91** |
+
+![Confusion matrix](models/confusion_matrix.png)
+
+The main confusion is between screams and background noise: 12 background clips were heard as screams, and 9 screams as background. That is the exact failure the vision stage is there to catch. A scream with nothing alarming on camera is logged as a false positive instead of waking someone up.
+
+Training curves are in `models/training_curves.png` and the full report in `models/test_report.json`.
 
 ## Stack
 
 | Part | Technology |
 |---|---|
 | Audio model | PyTorch CNN, librosa |
-| Vision check | Llama 4 Scout vision model via Groq, OpenCV |
-| Backend | FastAPI, WebSockets, Uvicorn |
-| Dashboard | Next.js, React, TypeScript |
+| Vision check | Llama 4 Scout via Groq, OpenCV |
+| Server | Flask, Socket.IO, eventlet |
+| Dashboard | HTML and JavaScript, served by Flask |
 | Alerts | Twilio WhatsApp |
+| Storage | Supabase |
+| Deployment | Docker on Hugging Face Spaces |
 
-## Repository layout
+## Project structure
 
-The current version of the system is in two folders:
-
-- **`web_backend/`** is the FastAPI server: audio inference, vision verification, WebSocket stream and WhatsApp webhook.
-- **`web_dashboard/`** is the Next.js live dashboard.
-- **`models/best_model.pth`** holds the trained audio model weights.
-
-Earlier versions are kept for reference and are not needed to run the system: the scripts in the root folder (`realtime_detection_system.py`, `integrated_system.py` and the training and data scripts such as `complete_cnn_training.py` and `data_augmentation_script.py`) and the `echosightsentinel-v3/` folder.
+```
+websocket_server.py          Flask + Socket.IO server, routes and WhatsApp webhook
+realtime_detection_system.py Audio CNN, preprocessing and detection logic
+emergency_video_llm.py       Vision verification with Groq
+whatsapp_notifier.py         WhatsApp alerts through Twilio
+supabase_utils.py            Saving and loading incidents
+templates/index.html         Live dashboard
+models/                      Trained model and evaluation results
+docs/                        Deployment and WebSocket notes
+Dockerfile                   Container used on Hugging Face Spaces
+```
 
 ## Running it locally
 
-You need Python 3.10+, Node.js 18+, a microphone and a camera.
-
-**1. Set up your keys.** Copy `.env.example` to `web_backend/.env` and fill in your Groq and Twilio details.
-
-**2. Start the backend.**
+You need Python 3.10, a webcam and a microphone.
 
 ```bash
-cd web_backend
 python -m venv venv
 source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-python main.py                  # runs on http://localhost:8000
+cp .env.example .env            # then fill in your keys
+python websocket_server.py      # open http://localhost:5000
 ```
 
-**3. Start the dashboard** in a second terminal.
+Or with Docker:
 
 ```bash
-cd web_dashboard
-npm install
-npm run dev                     # open http://localhost:3000
+docker build -t echosight .
+docker run --env-file .env -p 7860:7860 echosight   # open http://localhost:7860
 ```
 
-The dashboard connects to `ws://localhost:8000/ws/stream` by default. To point it somewhere else, set `NEXT_PUBLIC_WEBSOCKET_URL`.
-
-**4. WhatsApp (optional).** To receive alerts and use the remote status check, join your Twilio WhatsApp sandbox and point its incoming message webhook at `<your public backend URL>/whatsapp` (for example through an ngrok tunnel).
-
-On Windows, `START_ECHOSIGHT.bat` starts the backend and dashboard together.
+For WhatsApp alerts and the remote status check, join your Twilio WhatsApp sandbox and point its incoming message webhook at `<your public URL>/whatsapp`.
 
 ## Author
 

@@ -7,6 +7,8 @@ from typing import Dict, List
 import time
 import threading
 from collections import deque
+import numpy as np
+import supabase_utils
 
 class EmergencyVideoAnalyzer:
     """
@@ -26,8 +28,8 @@ class EmergencyVideoAnalyzer:
         self.model = model
         self.headless = headless
         
-        # Frame Buffer (Last 2 seconds assuming 10 FPS)
-        self.buffer_size = 20
+        # Frame Buffer (Last 1 second assuming 10 FPS to save memory on Render)
+        self.buffer_size = 10
         self.frame_buffer = deque(maxlen=self.buffer_size)
         
         # Video Capture
@@ -40,6 +42,11 @@ class EmergencyVideoAnalyzer:
         
     def start(self):
         """Start the video capture thread"""
+        if self.headless:
+             print("📹 Video analysis initialized (Headless Mode)...")
+             self.is_running = True
+             return
+
         if not self.cap.isOpened():
             print("❌ Error: Could not open video source")
             return
@@ -54,7 +61,8 @@ class EmergencyVideoAnalyzer:
         self.is_running = False
         if hasattr(self, 'thread'):
             self.thread.join()
-        self.cap.release()
+        if self.cap is not None:
+            self.cap.release()
 
     def add_frame(self, frame_b64: str):
         """Manually add a frame from the browser (b64 string)"""
@@ -78,7 +86,7 @@ class EmergencyVideoAnalyzer:
             if ret:
                 with self.lock:
                     self.frame_buffer.append(frame)
-            time.sleep(0.1) # 10 FPS is enough for reaction capture
+            eventlet.sleep(0.1) # 10 FPS is enough for reaction capture
 
     def encode_frame(self, frame) -> str:
         """Base64 encode for API"""
@@ -169,52 +177,59 @@ Respond ONLY with JSON:
             response_text = response.choices[0].message.content
             
             # Robust JSON extraction
-            import re
+            # CLEANUP: Extract JSON from potential Markdown (```json ... ```)
             try:
-                # Find all JSON-like objects {...}
-                json_blocks = re.findall(r'\{.*?\}', response_text, re.DOTALL)
+                import re
+                # Find the first '{' and the last '}' (greedy match for object)
+                # Or find the first '[' and last ']' (greedy match for list)
+                json_match = re.search(r'(\{.*\}|\[.*\])', response_text, re.DOTALL)
                 
-                if json_blocks:
-                    # Parse each block
-                    parsed_objects = []
-                    for block in json_blocks:
-                        try:
-                            parsed_objects.append(json.loads(block))
-                        except:
-                            continue
+                if json_match:
+                    json_str = json_match.group(0)
+                    parsed_objects = json.loads(json_str)
                     
-                    if not parsed_objects:
-                        raise ValueError("No valid JSON objects found")
-                        
-                    # Consolidate
-                    if len(parsed_objects) > 1:
-                        # Take the first one as base, but combine all reasonings
-                        result = parsed_objects[0]
-                        all_reasons = []
-                        for obj in parsed_objects:
-                            r = obj.get('reasoning', '')
-                            if r and r not in all_reasons:
-                                all_reasons.append(r)
-                        result['reasoning'] = " ".join(all_reasons)
-                    else:
-                        result = parsed_objects[0]
-                else:
-                    # Fallback to direct list check if provided by model
-                    list_match = re.search(r'\[.*\]', response_text, re.DOTALL)
-                    if list_match:
-                        result = json.loads(list_match.group(0))
-                        if isinstance(result, list) and len(result) > 0:
-                            all_reasons = [i.get('reasoning', '') for i in result if isinstance(i, dict) and i.get('reasoning')]
-                            result = result[0]
+                    # Handle if it returned a list of objects or a single object
+                    if isinstance(parsed_objects, list):
+                        if len(parsed_objects) > 0:
+                            # If multiple objects, combine reasoning
+                            all_reasons = []
+                            for obj in parsed_objects:
+                                if isinstance(obj, dict):
+                                    r = obj.get('reasoning', '')
+                                    if r: all_reasons.append(r)
+                            
+                            result = parsed_objects[0] # Take first decision
                             result['reasoning'] = " ".join(list(set(all_reasons)))
+                        else:
+                            raise ValueError("Empty JSON list returned")
                     else:
-                        raise ValueError("No JSON found in response")
+                        result = parsed_objects
+                else:
+                    raise ValueError("No JSON object found in response")
                     
             except (json.JSONDecodeError, ValueError) as e:
                 print(f"❌ JSON parse failed. Raw response: {response_text}")
                 raise e
 
             print(f"📹 Video Analysis: {result['decision']} ({result.get('confidence', 0)*100:.0f}%)")
+            
+            # SUPABASE INTEGRATION
+            evidence_url = None
+            if result['decision'] == "True Emergency":
+                # Use the last frame from analyzed frames as evidence
+                if analysis_frames:
+                    last_frame_b64 = self.encode_frame(analysis_frames[-1])
+                    evidence_url = supabase_utils.upload_evidence(last_frame_b64)
+            
+            # Log everything (Emergency and False Positive)
+            supabase_utils.log_incident(
+                audio_class=audio_class,
+                confidence=result.get('confidence', 0),
+                decision=result['decision'],
+                reasoning=result['reasoning'],
+                evidence_url=evidence_url
+            )
+            
             return result
 
         except Exception as e:

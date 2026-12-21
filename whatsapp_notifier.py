@@ -14,9 +14,13 @@ class WhatsAppNotifier:
             sandbox_number: The Twilio sandbox number (e.g. +14155238886)
             target_number: Your personal phone number registered with the sandbox
         """
-        self.client = Client(account_sid, auth_token)
-        self.from_number = f"whatsapp:{sandbox_number}"
-        self.to_number = f"whatsapp:{target_number}"
+        # Ensure credentials are clean strings
+        self.account_sid = str(account_sid).strip()
+        self.auth_token = str(auth_token).strip()
+        
+        self.client = Client(self.account_sid, self.auth_token)
+        self.from_number = f"whatsapp:{str(sandbox_number).strip()}"
+        self.to_number = f"whatsapp:{str(target_number).strip()}"
         
     def send_alert(self, event_type, confidence, reasoning, timestamp):
         """
@@ -44,17 +48,22 @@ class WhatsAppNotifier:
             print(f"❌ Failed to send WhatsApp alert: {e}")
             return False
 
-    def send_message(self, body):
+    def send_message(self, body, to=None):
         """
         Send a non-formatted plain text message.
+        Args:
+            body: The text to send
+            to: Optional dynamic target number (e.g. 'whatsapp:+234...')
         """
+        target = to if to else self.to_number
         try:
-            print(f"📡 Sending Reply To: {self.to_number}")
+            print(f"📡 Sending Reply To: {target}")
             message = self.client.messages.create(
                 body=body,
                 from_=self.from_number,
-                to=self.to_number
+                to=target
             )
+            print(f"✅ WhatsApp reply sent! SID: {message.sid}")
             return True
         except Exception as e:
             print(f"❌ Failed to send WhatsApp reply: {e}")

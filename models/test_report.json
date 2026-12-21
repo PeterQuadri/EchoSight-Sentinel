@@ -1,0 +1,39 @@
+{
+  "background": {
+    "precision": 0.9010989010989011,
+    "recall": 0.845360824742268,
+    "f1-score": 0.8723404255319149,
+    "support": 97.0
+  },
+  "glass_breaking": {
+    "precision": 1.0,
+    "recall": 0.9591836734693877,
+    "f1-score": 0.9791666666666666,
+    "support": 49.0
+  },
+  "gun_shots": {
+    "precision": 0.9074074074074074,
+    "recall": 1.0,
+    "f1-score": 0.9514563106796117,
+    "support": 49.0
+  },
+  "screams": {
+    "precision": 0.8695652173913043,
+    "recall": 0.898876404494382,
+    "f1-score": 0.8839779005524862,
+    "support": 89.0
+  },
+  "accuracy": 0.9084507042253521,
+  "macro avg": {
+    "precision": 0.9195178814744032,
+    "recall": 0.9258552256765095,
+    "f1-score": 0.9217353258576698,
+    "support": 284.0
+  },
+  "weighted avg": {
+    "precision": 0.9093692278781073,
+    "recall": 0.9084507042253521,
+    "f1-score": 0.9080689447737136,
+    "support": 284.0
+  }
+}

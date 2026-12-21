@@ -7,7 +7,6 @@ import torch
 import torch.nn.functional as F
 import numpy as np
 import librosa
-import pyaudio
 import queue
 import threading
 from datetime import datetime
@@ -21,6 +20,8 @@ from whatsapp_notifier import WhatsAppNotifier
 import whatsapp_server
 from dotenv import load_dotenv
 import os
+import gc
+import eventlet
 warnings.filterwarnings('ignore')
 
 # Import your model architecture
@@ -86,7 +87,7 @@ class RealTimeDetector:
     Real-time emergency sound detection system
     """
     
-    def __init__(self, model_path, class_names, config, video_analyzer=None, whatsapp_notifier=None):
+    def __init__(self, model_path, class_names, config, video_analyzer=None, whatsapp_notifier=None, socketio_server=None, target_sid=None, pretrained_model=None):
         """
         Initialize the detector
         
@@ -94,18 +95,23 @@ class RealTimeDetector:
             model_path: Path to trained model (.pth file)
             class_names: List of class names
             config: Configuration dictionary
+            socketio_server: SocketIO server instance for broadcasting events
+            target_sid: If provided, emits will be targeted to this specific socket ID
+            pretrained_model: Optional pre-loaded model object to avoid disk I/O and memory duplication
         """
         self.class_names = class_names
         self.config = config
         self.video_analyzer = video_analyzer
         self.whatsapp_notifier = whatsapp_notifier
+        self.sio = socketio_server
+        self.sid = target_sid
         
         # Audio parameters
         self.sr = config.get('sample_rate', 22050)
         self.duration = config.get('duration', 1)
         self.chunk_size = config.get('chunk_size', 1024)
         self.n_mels = config.get('n_mels', 128)
-        self.n_samples = self.sr * self.duration
+        self.n_samples = int(self.sr * self.duration)
         
         # Detection parameters
         self.confidence_threshold = config.get('confidence_threshold', 0.7)
@@ -115,13 +121,18 @@ class RealTimeDetector:
         
         # Device setup
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        print(f"🖥️  Using device: {self.device}")
         
-        # Load model
-        print(f"📦 Loading model from: {model_path}")
-        self.model = self.load_model(model_path)
+        # Load model or use pretrained instance
+        if pretrained_model is not None:
+            self.model = pretrained_model
+            print("🚀 Using shared pretrained model instance")
+        else:
+            print(f"📦 Loading model from: {model_path}")
+            self.model = self.load_model(model_path)
+            
         self.model.eval()
-        print("✅ Model loaded successfully!")
+        self.model.to(self.device)
+        print("✅ Model ready!")
         
         # Detection history for temporal filtering
         self.detection_history = deque(maxlen=self.temporal_window)
@@ -213,6 +224,7 @@ class RealTimeDetector:
         # Energy threshold check on RAW audio (RMS)
         rms = np.sqrt(np.mean(audio**2))
         if rms < self.energy_threshold:
+            # print(f"DEBUG: Skipping due to low energy ({rms:.5f} < {self.energy_threshold})")
             num_classes = len(self.class_names)
             bg_probs = np.zeros(num_classes)
             bg_probs[0] = 1.0 # Background is usually the first class
@@ -309,6 +321,10 @@ class RealTimeDetector:
                     print(f"👀 Reasoning: {res.get('reasoning')}")
                     print("="*70 + "\n")
                     
+                    # BROADCAST ALERT TO DASHBOARD
+                    if self.sio:
+                        self.sio.emit('alert_event', res, to=self.sid)
+
                     # 3. Send WhatsApp Alert
                     if self.whatsapp_notifier:
                         self.whatsapp_notifier.send_alert(
@@ -320,6 +336,10 @@ class RealTimeDetector:
                 else:
                     print(f"✅ Video: False Positive")
                     print(f"👀 AI Observation: {res.get('reasoning')}")
+                    
+                    # Still log to dashboard as info
+                    if self.sio:
+                        self.sio.emit('status_update', res, to=self.sid)
             
             threading.Thread(target=verify, daemon=True).start()
         else:
@@ -344,15 +364,6 @@ class RealTimeDetector:
         # - Save audio clip
         # - Trigger other actions
     
-    def audio_callback(self, in_data, frame_count, time_info, status):
-        """Callback for audio stream"""
-        if status:
-            print(f"⚠️  Audio status: {status}")
-        
-        audio_data = np.frombuffer(in_data, dtype=np.float32)
-        self.audio_queue.put(audio_data)
-        
-        return (in_data, pyaudio.paContinue)
     
     def process_audio_stream(self):
         """
@@ -384,6 +395,16 @@ class RealTimeDetector:
                     probs_str = " | ".join([f"{name}: {prob*100:.1f}%" for name, prob in zip(self.class_names, all_probs)])
                     print(f"🎵 {probs_str}", end='\r')
                     
+                    # BROADCAST TO DASHBOARD
+                    if self.sio:
+                        # Convert numpy probabilities to standard list of floats
+                        probs_list = [float(p) for p in all_probs]
+                        self.sio.emit('audio_stats', {
+                            'class_name': class_name,
+                            'confidence': float(confidence),
+                            'all_probs': probs_list
+                        }, to=self.sid)
+                    
                     # Apply temporal filtering
                     is_emergency, filtered_class, avg_confidence = self.temporal_filter(class_idx, confidence)
                     
@@ -402,13 +423,13 @@ class RealTimeDetector:
                             # DON'T sleep here! Cooldown handles alert frequency, 
                             # we must keep processing the queue or it will back up.
                     
-                    # Sliding window (if not cleared): keep the last (duration - 1s) for 1s stride
-                    if len(audio_buffer) > 0:
-                        stride_samples = self.sr # 1 second stride
-                        if len(audio_buffer) > self.n_samples:
-                            audio_buffer = audio_buffer[stride_samples:]
-                        else:
-                            audio_buffer = np.array([])
+                    # Proper Sliding Window: keep the last (n_samples - stride)
+                    # We stride by 1 second (self.sr) to update predictions every second
+                    stride_samples = int(self.sr)
+                    if len(audio_buffer) >= self.n_samples:
+                         audio_buffer = audio_buffer[stride_samples:]
+                    else:
+                         audio_buffer = np.array([])
                 
                 # Prevent queue overflow (lag protection)
                 if self.audio_queue.qsize() > 20: 
@@ -419,16 +440,21 @@ class RealTimeDetector:
                         except queue.Empty:
                             break
                 
+                # Yield and collect garbage to save memory on Render
+                eventlet.sleep(0)
+                if self.stats['total_processed'] % 10 == 0:
+                    gc.collect()
+                
             except queue.Empty:
                 continue
             except Exception as e:
                 print(f"\n❌ Error processing audio: {e}")
                 continue
     
-    def start(self):
-        """Start real-time detection"""
+    def start_headless(self):
+        """Start detection without local audio capture (for server mode)"""
         print("="*70)
-        print("🚀 STARTING EMERGENCY SOUND DETECTION SYSTEM")
+        print("🚀 STARTING EMERGENCY SOUND DETECTION SYSTEM (HEADLESS/SERVER MODE)")
         print("="*70)
         print(f"\n⚙️  Configuration:")
         print(f"   Sample Rate: {self.sr} Hz")
@@ -444,37 +470,13 @@ class RealTimeDetector:
         processing_thread.daemon = True
         processing_thread.start()
         
-        # Initialize PyAudio
-        p = pyaudio.PyAudio()
-        
-        # Open audio stream
-        stream = p.open(
-            format=pyaudio.paFloat32,
-            channels=1,
-            rate=self.sr,
-            input=True,
-            frames_per_buffer=self.chunk_size,
-            stream_callback=self.audio_callback
-        )
-        
-        stream.start_stream()
-        
-        try:
-            while stream.is_active():
-                time.sleep(0.1)
-        except KeyboardInterrupt:
-            print("\n\n🛑 Stopping detection system...")
-        finally:
-            stream.stop_stream()
-            stream.close()
-            p.terminate()
-            self.is_running = False
-            
-            # Print statistics
-            self.print_statistics()
-    
+        print("✅ Detection system running in background (waiting for socket input)...")
+
     def print_statistics(self):
         """Print detection statistics"""
+        if self.stats['start_time'] is None:
+            return 
+            
         runtime = time.time() - self.stats['start_time']
         
         print("\n" + "="*70)
